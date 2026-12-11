@@ -12,6 +12,9 @@ export interface LabelTextures {
   bump: CanvasTexture;
 }
 
+// CPU-backed canvases: uploading a GPU-backed 2D canvas into WebGL forces a blocking read-back
+const CPU_CANVAS: CanvasRenderingContext2DSettings = { willReadFrequently: true };
+
 const W = 1024;
 const H = Math.round((1024 * 71) / 46);
 const INK = "#3b2d25";
@@ -27,16 +30,49 @@ async function loadLogo(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
+const GRAIN_TILE = 256;
+
+/**
+ * Adds signed per-pixel noise. The noise is generated once on a small tile and stamped
+ * across the canvas by the compositor: brightening values go in with "lighter" (add),
+ * darkening ones with "difference" (subtract, as the target is always brighter than the noise).
+ * This avoids a multi-megapixel getImageData/putImageData loop on the main thread.
+ */
 function paperGrain(ctx: CanvasRenderingContext2D, w: number, h: number, strength: number) {
-  const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
+  const tile = () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = GRAIN_TILE;
+    return c;
+  };
+  const pos = tile();
+  const neg = tile();
+  const pctx = pos.getContext("2d", CPU_CANVAS)!;
+  const nctx = neg.getContext("2d", CPU_CANVAS)!;
+  const pimg = pctx.createImageData(GRAIN_TILE, GRAIN_TILE);
+  const nimg = nctx.createImageData(GRAIN_TILE, GRAIN_TILE);
+  const pd = pimg.data;
+  const nd = nimg.data;
+  for (let i = 0; i < pd.length; i += 4) {
     const n = (Math.random() - 0.5) * strength;
-    d[i] += n;
-    d[i + 1] += n;
-    d[i + 2] += n * 0.9;
+    const d = n >= 0 ? pd : nd;
+    const a = Math.abs(n);
+    d[i] = a;
+    d[i + 1] = a;
+    d[i + 2] = a * 0.9;
+    pd[i + 3] = 255;
+    nd[i + 3] = 255;
   }
-  ctx.putImageData(img, 0, 0);
+  pctx.putImageData(pimg, 0, 0);
+  nctx.putImageData(nimg, 0, 0);
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.fillStyle = ctx.createPattern(pos, "repeat")!;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "difference";
+  ctx.fillStyle = ctx.createPattern(neg, "repeat")!;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
 }
 
 function roundedCheck(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, checked: boolean) {
@@ -81,14 +117,14 @@ export async function buildLabelTextures(fontFamily: string, logoSrc: string): P
   const canvas = document.createElement("canvas");
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext("2d")!;
+  const ctx = canvas.getContext("2d", CPU_CANVAS)!;
   const font = (weight: number, px: number) => `${weight} ${px}px ${fontFamily}`;
 
   const [logo] = await Promise.all([
     loadLogo(logoSrc),
-    document.fonts.load(font(600, 60)),
-    document.fonts.load(font(500, 30)),
-    document.fonts.load(font(400, 30)),
+    document.fonts.load(font(600, 60)).catch(() => undefined),
+    document.fonts.load(font(500, 30)).catch(() => undefined),
+    document.fonts.load(font(400, 30)).catch(() => undefined),
   ]);
 
   // paper shape with the clipped top-right corner
@@ -214,7 +250,7 @@ export async function buildLabelTextures(fontFamily: string, logoSrc: string): P
   const bc = document.createElement("canvas");
   bc.width = 512;
   bc.height = 512;
-  const bctx = bc.getContext("2d")!;
+  const bctx = bc.getContext("2d", CPU_CANVAS)!;
   bctx.fillStyle = "#808080";
   bctx.fillRect(0, 0, 512, 512);
   paperGrain(bctx, 512, 512, 90);
