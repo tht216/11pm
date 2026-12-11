@@ -19,8 +19,282 @@
   }
 }
 
+/* Ẩn thanh cuộn mặc định của trình duyệt để không làm xê dịch chiều rộng bố cục khi xuất hiện */
+html {
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+html,
+body {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* If JavaScript never runs, the splash still gets out of the way on its own. */
+@keyframes splash-failsafe {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.splash-screen {
+  animation: splash-failsafe 0.4s ease-out 10s forwards;
+}
+
+/* ---------------------------------------------------------------- hero */
+:root {
+  --cream: #fff4e1;
+  --cream-soft: rgba(255, 244, 225, 0.78);
+  --cocoa: #3a2418;
+  --gold: #e9c38a;
+}
+
+.hero {
+  position: relative;
+  width: 100%;
+  height: 100svh;
+  min-height: 560px;
+  overflow: hidden;
+  background: radial-gradient(120% 90% at 55% 70%, #d98e52 0%, #8b4b2c 45%, #2a1812 100%);
+  color: var(--cream);
+  font-family: var(--font-sans-brand), system-ui, sans-serif;
+  isolation: isolate;
+}
+
+.hero-canvas,
+.hero-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 0;
+}
+
+.hero-still {
+  background: radial-gradient(120% 90% at 55% 70%, #d98e52 0%, #8b4b2c 45%, #2a1812 100%);
+  background-image: url("/hero/still.jpg");
+  background-size: cover;
+  background-position: center;
+}
+
+.hero-still-headline,
+.hero-loader-mark {
+  font-family: var(--font-anton), Impact, sans-serif;
+}
+
+.hero-still-headline {
+  position: absolute;
+  top: 9svh;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: clamp(64px, 23.5vw, 420px);
+  line-height: 1;
+  letter-spacing: -0.012em;
+  color: #fbe9c6;
+  text-shadow: 0 3px 0 rgba(110, 62, 28, 0.3), 0 12px 24px rgba(80, 40, 10, 0.22);
+  z-index: 1;
+}
+
+.hero-header {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(18px, 2.6vw, 34px) clamp(20px, 4vw, 56px);
+}
+
+.hero-brand {
+  font-weight: 600;
+  font-size: clamp(17px, 1.3vw, 21px);
+  letter-spacing: 0.02em;
+  color: var(--cream);
+  text-decoration: none;
+  text-shadow: 0 1px 12px rgba(60, 30, 10, 0.35);
+}
+
+.hero-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 22px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1), background-color 0.35s, border-color 0.35s, color 0.35s;
+  white-space: nowrap;
+}
+.hero-btn:hover {
+  transform: translateY(-1px);
+}
+.hero-btn-solid {
+  color: var(--cocoa);
+  background: var(--cream);
+  box-shadow: 0 10px 30px rgba(60, 30, 10, 0.25);
+}
+.hero-btn-solid:hover {
+  background: #fffaf0;
+}
+.hero-btn-ghost {
+  color: var(--cream);
+  border: 1px solid rgba(255, 244, 225, 0.55);
+  background: rgba(60, 30, 14, 0.18);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.hero-btn-ghost:hover {
+  border-color: rgba(255, 244, 225, 0.9);
+  background: rgba(60, 30, 14, 0.28);
+}
+.hero-btn-arrow {
+  transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.hero-btn-ghost:hover .hero-btn-arrow {
+  transform: translateX(3px);
+}
+
+.hero-copy {
+  position: absolute;
+  z-index: 3;
+  left: clamp(20px, 4vw, 56px);
+  bottom: clamp(26px, 5vh, 56px);
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity 1.1s ease 0.9s, transform 1.1s cubic-bezier(0.2, 0.7, 0.2, 1) 0.9s;
+}
+.hero[data-status="ready"] .hero-copy,
+.hero[data-status="fallback"] .hero-copy {
+  opacity: 1;
+  transform: none;
+}
+
+.hero-tagline {
+  margin: 0;
+  font-weight: 300;
+  font-size: clamp(16px, 1.25vw, 19px);
+  line-height: 1.55;
+  color: var(--cream-soft);
+  text-shadow: 0 1px 14px rgba(60, 30, 10, 0.35);
+}
+
+.hero-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: radial-gradient(90% 70% at 50% 60%, #6d3a22 0%, #2a1812 100%);
+  transition: opacity 0.9s ease, visibility 0.9s;
+}
+.hero[data-status="ready"] .hero-loader,
+.hero[data-status="fallback"] .hero-loader {
+  opacity: 0;
+  visibility: hidden;
+}
+.hero-loader-mark {
+  font-size: clamp(34px, 5vw, 64px);
+  letter-spacing: 0.02em;
+  color: var(--gold);
+}
+.hero-loader-bar {
+  width: min(220px, 50vw);
+  height: 2px;
+  background: rgba(255, 244, 225, 0.18);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.hero-loader-bar span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--gold);
+  transform-origin: left;
+  transition: transform 0.4s ease;
+}
+.hero-loader-note {
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 244, 225, 0.55);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-aspect-ratio: 20/21) {
+  .hero-copy {
+    left: 50%;
+    right: auto;
+    bottom: clamp(28px, 6svh, 64px);
+    transform: translate(-50%, 14px);
+    align-items: center;
+    text-align: center;
+    max-width: min(420px, 86vw);
+  }
+  .hero[data-status="ready"] .hero-copy,
+  .hero[data-status="fallback"] .hero-copy {
+    transform: translate(-50%, 0);
+  }
+  .hero-still-headline {
+    top: 10svh;
+    font-size: 29vw;
+  }
+  .hero-btn {
+    height: 42px;
+    padding: 0 20px;
+  }
+}
+
+.hero--bare .hero-header,
+.hero--bare .hero-copy,
+.hero--bare .hero-loader,
+body:has(.hero--bare) nextjs-portal {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-copy,
+  .hero-loader,
+  .hero-btn,
+  .hero-btn-arrow {
+    transition: none;
+  }
 }
