@@ -40,12 +40,6 @@ const DOCK_LINKS = [
   //   href: "#",
   // },
   // {
-  //   id: "highlights",
-  //   title: "Highlights",
-  //   icon: <IconSparkles className="h-full w-full text-current" />,
-  //   href: "#stats",
-  // },
-  // {
   //   id: "order",
   //   title: "Order",
   //   icon: <IconShoppingBag className="h-full w-full text-current" />,

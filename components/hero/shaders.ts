@@ -279,18 +279,6 @@ void main() {
   // Thoát sớm hoàn toàn với tia hướng lên vùng trời quang phía trên giữa không có mây
   if (rd.y > 0.34 && abs(rd.x) < 0.32) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
 
-  // scene depth (bottle only) in cloud units along this ray
-  float depth = texture2D(uDepth, vUv).r;
-  float tScene = 1e9;
-  if (depth < 0.9999) {
-    float viewZ = (uNear * uFar) / ((uFar - uNear) * depth - uFar);
-    float dist = viewZ / dirV.z;
-    tScene = dist * uScale;
-  }
-#ifdef FRONT_ONLY
-  if (tScene > 1e8) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
-#endif
-
   float cosTheta = dot(rd, sun);
   float fwdPhase = clamp(hg(cosTheta, 0.55) * 1.4, 0.0, 1.2);
   vec3 shadowCol = vec3(0.055, 0.024, 0.018);
@@ -312,9 +300,6 @@ void main() {
   for (int i = 0; i < 72; i++) {
     if (i >= uSteps) break;
     float baseDt = (0.10 + t * 0.032) * stepScale;
-#ifdef FRONT_ONLY
-    if (t > tScene) break;
-#endif
     vec3 p = ro + rd * t;
     float f = cloudField(p, t);
     if (f > 0.0) {
@@ -374,6 +359,9 @@ export const BACKGROUND_FRAG = /* glsl */ `
 uniform sampler2D uClouds;
 uniform vec2 uCloudTexel;
 uniform sampler2D uHeadline;
+uniform sampler2D uHeadlinePrev;
+uniform float uHeadlineMix;   // 0..1 tiến độ chuyển tiếp tiêu đề cũ -> mới
+uniform float uHeadlineDir;   // Hướng trượt ngang (-1 trái, +1 phải)
 uniform float uBandStart;   // uv.y where the headline band begins
 uniform float uBaseline;    // baseline of the lettering inside the band (0 = band bottom)
 uniform float uReveal;      // 0..1 masked rise of the headline
@@ -384,6 +372,11 @@ varying vec2 vUv;
 ${VIEW_RAY_GLSL}
 ${SKY_GLSL}
 
+vec4 sampleHeadlineTex(sampler2D tex, vec2 uv) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+  return texture2D(tex, uv);
+}
+
 vec4 headline(vec2 huv) {
   // per-column stagger: left letters rise first, with a soft settle
   float local = clamp(uReveal * 1.35 - huv.x * 0.35, 0.0, 1.0);
@@ -392,13 +385,32 @@ vec4 headline(vec2 huv) {
   float shift = (1.0 - e) * 0.95 - overshoot;
   // the lettering rises out of an invisible line at its own baseline
   if (huv.y < uBaseline - 0.004) return vec4(0.0);
+  float baseMask = smoothstep(uBaseline - 0.004, uBaseline + 0.004, huv.y);
+  float sweep = smoothstep(0.0, 0.4, 1.0 - abs(fract(uTime * 0.04) * 2.4 - 0.7 - (huv.x - huv.y * 0.25)));
+  float gain = uHeadlineGain * (1.0 + 0.12 * sweep);
+
+  // Chuyển tiếp mượt giữa tiêu đề cũ và mới bằng crossfade alpha + trượt nhẹ theo hướng chọn
+  if (uHeadlineMix < 0.999) {
+    float t = clamp(uHeadlineMix, 0.0, 1.0);
+    float ease = 1.0 - pow(1.0 - t, 3.0);
+    float outAlpha = 1.0 - smoothstep(0.0, 0.68, ease);
+    float inAlpha = smoothstep(0.14, 0.96, ease);
+    vec2 outUv = vec2(huv.x + uHeadlineDir * ease * 0.045, huv.y + shift - ease * 0.05);
+    vec2 inUv = vec2(huv.x - uHeadlineDir * (1.0 - ease) * 0.045, huv.y + shift + (1.0 - ease) * 0.085);
+    vec4 prevC = sampleHeadlineTex(uHeadlinePrev, outUv);
+    vec4 nextC = sampleHeadlineTex(uHeadline, inUv);
+    prevC.a *= outAlpha * baseMask;
+    nextC.a *= inAlpha * baseMask;
+    float sumA = prevC.a + nextC.a;
+    float finalA = clamp(sumA - prevC.a * nextC.a, 0.0, 1.0);
+    vec3 finalRgb = sumA > 0.001 ? (prevC.rgb * prevC.a + nextC.rgb * nextC.a) / sumA : vec3(0.0);
+    return vec4(finalRgb * gain, finalA);
+  }
+
   vec2 uv = vec2(huv.x, huv.y + shift);
-  if (uv.y > 1.0 || uv.y < 0.0) return vec4(0.0);
-  vec4 c = texture2D(uHeadline, uv);
-  c *= smoothstep(uBaseline - 0.004, uBaseline + 0.004, huv.y);
-  // slow sunlight sweep across the lettering
-  float sweep = smoothstep(0.0, 0.4, 1.0 - abs(fract(uTime * 0.04) * 2.4 - 0.7 - (uv.x - uv.y * 0.25)));
-  c.rgb *= uHeadlineGain * (1.0 + 0.12 * sweep);
+  vec4 c = sampleHeadlineTex(uHeadline, uv);
+  c *= baseMask;
+  c.rgb *= gain;
   return c;
 }
 
@@ -427,12 +439,14 @@ void main() {
 /** Final pass: scene (HDR) under the foreground mist, ACES tone mapping, warm vignette. */
 export const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
-uniform sampler2D uFront;
 uniform sampler2D uClouds;
-uniform vec2 uFrontTexel;
 uniform float uExposure;
 uniform float uTime;
 uniform int uDebug;
+uniform sampler2D uPillTex;
+uniform vec4 uPillRect;
+uniform vec2 uViewport;
+uniform float uPillAlpha;
 varying vec2 vUv;
 
 vec3 aces(vec3 x) {
@@ -443,16 +457,10 @@ vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.
 
 void main() {
   vec3 scene = texture2D(uScene, vUv).rgb;
-  vec2 fp = uFrontTexel * 1.5;
-  vec4 front = texture2D(uFront, vUv) * 0.4
-             + (texture2D(uFront, vUv + vec2(fp.x, 0.0)) + texture2D(uFront, vUv - vec2(fp.x, 0.0))
-             +  texture2D(uFront, vUv + vec2(0.0, fp.y)) + texture2D(uFront, vUv - vec2(0.0, fp.y))) * 0.15;
   if (uDebug == 1) { vec4 c = texture2D(uClouds, vUv); gl_FragColor = vec4(toSRGB(aces(c.rgb * uExposure)), 1.0); return; }
   if (uDebug == 2) { vec4 c = texture2D(uClouds, vUv); gl_FragColor = vec4(vec3(c.a), 1.0); return; }
-  if (uDebug == 3) { gl_FragColor = vec4(toSRGB(aces(front.rgb)), 1.0); return; }
-  if (uDebug == 4) { gl_FragColor = vec4(vec3(front.a), 1.0); return; }
   if (uDebug == 5) { gl_FragColor = vec4(toSRGB(aces(scene * uExposure)), 1.0); return; }
-  vec3 hdr = scene * front.a + front.rgb;
+  vec3 hdr = scene;
   hdr *= uExposure;
   // gentle warm vignette
   vec2 q = vUv - 0.5;
@@ -466,6 +474,16 @@ void main() {
   // very fine grain to keep gradients from banding
   float g = fract(sin(dot(vUv * vec2(1431.0, 2367.0) + uTime, vec2(12.9898, 78.233))) * 43758.5453);
   c += (g - 0.5) * (1.5 / 255.0);
-  gl_FragColor = vec4(toSRGB(c), 1.0);
+  vec3 outCol = toSRGB(c);
+
+  // Vẽ thanh chọn hương vị dạng cung tròn trực tiếp trong pass WebGL cuối (chỉ 1 lần đọc texture)
+  if (uPillAlpha > 0.001) {
+    vec2 pillUv = (vUv - uPillRect.xy) / uPillRect.zw + 0.5;
+    if (pillUv.x >= 0.0 && pillUv.x <= 1.0 && pillUv.y >= 0.0 && pillUv.y <= 1.0) {
+      vec4 ui = texture2D(uPillTex, pillUv);
+      outCol = mix(outCol, ui.rgb, ui.a * uPillAlpha);
+    }
+  }
+  gl_FragColor = vec4(outCol, 1.0);
 }
 `;

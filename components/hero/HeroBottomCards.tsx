@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "motion/react";
+import { LiquidGlass } from "@/components/ui/liquid-glass";
 
 // Đường cong đồng tâm bán kính 48px ôm sát nút tròn 74px (khe hở đều 11px) kèm bo tiếp tuyến 22px ở hai đầu
 const GLASS_CARD_PATH =
@@ -101,10 +102,15 @@ export function HeroBottomCards({ ready = true }: HeroBottomCardsProps) {
         transition={{ duration: 0.8, delay: 0.34 }}
         className="pointer-events-auto relative hidden h-[278px] w-[316px] sm:mr-5 sm:mb-5 md:block"
       >
-        {/* Khung kính mờ dùng mask-image và backdrop-blur-md nhẹ để không làm tụt FPS cảnh 3D phía sau */}
-        <div
-          className="relative h-full w-full bg-[#fff9f0]/62 p-5 text-[#2d1b12] backdrop-blur-md"
+        {/* Khung thẻ dùng Liquid Glass kết hợp mask-image giữ nguyên đường cắt lõm mềm ở góc dưới-trái */}
+        <LiquidGlass
+          radius={28}
+          scale={32}
+          bevelDepth={14}
+          aberration={2}
+          className="h-full w-full p-5 text-[#2d1b12]"
           style={{
+            backgroundColor: "rgb(255 249 240 / 0.56)",
             maskImage: GLASS_CARD_MASK,
             WebkitMaskImage: GLASS_CARD_MASK,
             maskSize: "100% 100%",
@@ -243,7 +249,7 @@ export function HeroBottomCards({ ready = true }: HeroBottomCardsProps) {
               </span>
             </div>
           </div>
-        </div>
+        </LiquidGlass>
 
         {/* Viền sáng mảnh chạy dọc theo đường cong lõm của thẻ kính mờ */}
         <svg
@@ -255,15 +261,23 @@ export function HeroBottomCards({ ready = true }: HeroBottomCardsProps) {
           <path d={GLASS_CARD_PATH} stroke="rgba(255, 250, 240, 0.55)" strokeWidth="1.25" />
         </svg>
 
-        {/* Nút CTA đặt hàng chính dạng tròn sẫm với chuyển động lò xo nổi bật */}
+        {/* Nút CTA đặt hàng dạng tròn dùng Liquid Glass sắc nâu tối đồng bộ thanh dock */}
         <motion.a
           href="#order"
           aria-label="Order Now"
           whileHover={{ scale: 1.08 }}
           whileTap={{ scale: 0.93 }}
           transition={{ type: "spring", stiffness: 360, damping: 22 }}
-          className="group absolute bottom-0 left-0 flex h-[74px] w-[74px] flex-col items-center justify-center rounded-full bg-[#24150e] text-[#faf4ea] shadow-lg shadow-[#1a0d07]/40 transition-colors hover:bg-[#3a2216] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e9c38a]"
+          className="group absolute bottom-0 left-0 flex h-[74px] w-[74px] flex-col items-center justify-center rounded-full text-[#faf4ea] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e9c38a]"
         >
+          <LiquidGlass
+            aria-hidden="true"
+            scale={26}
+            bevelDepth={10}
+            aberration={2}
+            style={{ backgroundColor: "rgb(36 21 14 / 0.88)" }}
+            className="pointer-events-none absolute inset-0 -z-10 border border-[#fff4e1]/30 shadow-[0_12px_28px_rgba(26,13,7,0.42),inset_0_1px_0_rgba(255,244,225,0.35)] transition-colors group-hover:border-[#fff4e1]/50"
+          />
           <span className="text-[11px] font-bold leading-tight tracking-wide">Order</span>
           <span className="flex items-center gap-0.5 text-[10px] font-medium text-[#e9c38a]">
             Now

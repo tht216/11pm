@@ -1,7 +1,7 @@
-import { Hero } from "@/components/hero/hero";
-import { StatsBanner } from "@/components/stats";
-import { ForYouSection } from "@/components/for-you";
-import { SiteDock } from "@/components/site-dock";
+import { Hero } from '@/components/hero/hero';
+import { StatsBanner } from '@/components/stats';
+import { ForYouSection } from '@/components/for-you';
+import { SiteDock } from '@/components/site-dock';
 
 export default function Home() {
   return (
@@ -9,7 +9,6 @@ export default function Home() {
       <Hero />
       <StatsBanner />
       <ForYouSection />
-      <SiteDock />
     </main>
   );
 }

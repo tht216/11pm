@@ -2,13 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { motion } from "motion/react";
 import type { HeroScene } from "./scene";
 import { HeroTopBar } from "./HeroTopBar";
 import { HeroBottomCards } from "./HeroBottomCards";
+import { HERO_PRODUCTS } from "./hero-products";
 
-const HEADLINE = "sương mai";
-const TAGLINE = "Warm, handcrafted milk tea, fruit tea, and matcha for cozy mornings.";
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 function subscribeReducedMotion(onChange: () => void) {
@@ -42,6 +40,9 @@ export function Hero() {
   const sceneRef = useRef<HeroScene | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [progress, setProgress] = useState(0);
+  const [productIndex, setProductIndex] = useState(0);
+  const [pillHovered, setPillHovered] = useState(false);
+  const activeProduct = HERO_PRODUCTS[productIndex];
   // ?bare hides the interface so the canvas alone can be captured for the still fallback image
   const bare = useSyncExternalStore(
     subscribeNoop,
@@ -142,7 +143,10 @@ export function Hero() {
           logoSrc: "/brand/logo-cup.svg",
           labelFont: fontFamily("--font-sans-brand"),
           headlineFont: fontFamily("--font-anton"),
-          headline: HEADLINE,
+          headline: HERO_PRODUCTS[0].headline,
+          initialLiquid: HERO_PRODUCTS[0].liquid,
+          products: HERO_PRODUCTS,
+          showFlavorPill: !bare,
           reducedMotion: reducedMotion || still,
           onProgress: (p) => !cancelled && setProgress(p),
         });
@@ -188,17 +192,51 @@ export function Hero() {
   const fallback = status === "fallback";
   const dragRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
-  // Bắt sự kiện kéo chuột/chạm trực tiếp trên canvas để xoay mô hình 3D mượt mà
-  const onCanvasPointerDown = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    sceneRef.current?.startDrag();
+  // Chuyển hương vị trên carousel Hero và cập nhật đồng thời màu nước 3D lẫn tiêu đề
+  const selectProduct = useCallback((nextIdx: number, direction: -1 | 0 | 1) => {
+    const wrapped = ((nextIdx % HERO_PRODUCTS.length) + HERO_PRODUCTS.length) % HERO_PRODUCTS.length;
+    setProductIndex(wrapped);
+    const next = HERO_PRODUCTS[wrapped];
+    sceneRef.current?.setProduct(wrapped, next.headline, next.liquid, direction);
   }, []);
+
+  const handlePrevProduct = useCallback(() => {
+    selectProduct(productIndex - 1, -1);
+  }, [productIndex, selectProduct]);
+
+  const handleNextProduct = useCallback(() => {
+    selectProduct(productIndex + 1, 1);
+  }, [productIndex, selectProduct]);
+
+  // Bắt sự kiện kéo chuột/chạm trực tiếp trên canvas; nếu bấm trúng thanh chọn hương vị thì đổi sản phẩm thay vì xoay chai
+  const onCanvasPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLCanvasElement>) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      const pillHit = sceneRef.current?.clickPill(e.clientX, e.clientY);
+      if (pillHit) {
+        if (pillHit.kind === "prev") handlePrevProduct();
+        else if (pillHit.kind === "next") handleNextProduct();
+        else {
+          const dir: -1 | 0 | 1 =
+            pillHit.index > productIndex ? 1 : pillHit.index < productIndex ? -1 : 0;
+          selectProduct(pillHit.index, dir);
+        }
+        return;
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      sceneRef.current?.startDrag();
+    },
+    [handlePrevProduct, handleNextProduct, selectProduct, productIndex],
+  );
 
   const onCanvasPointerMove = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current;
-    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag || drag.id !== e.pointerId) {
+      const over = sceneRef.current?.setPillHover(e.clientX, e.clientY) ?? false;
+      setPillHovered((prev) => (prev === over ? prev : over));
+      return;
+    }
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     drag.x = e.clientX;
@@ -216,12 +254,35 @@ export function Hero() {
     sceneRef.current?.endDrag();
   }, []);
 
+  const onCanvasPointerLeave = useCallback(() => {
+    sceneRef.current?.clearPillHover();
+    setPillHovered(false);
+  }, []);
+
   const onCanvasDoubleClick = useCallback(() => {
     sceneRef.current?.resetRotation();
   }, []);
 
+  // Hỗ trợ phím mũi tên trái/phải để lướt nhanh các hương vị khi đang ở phần Hero
+  useEffect(() => {
+    if (bare) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
+      const rect = sectionRef.current?.getBoundingClientRect();
+      if (!rect || rect.bottom < window.innerHeight * 0.4) return;
+      if (e.key === "ArrowLeft") handlePrevProduct();
+      else handleNextProduct();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [bare, handlePrevProduct, handleNextProduct]);
+
   return (
-    <div className={bare ? "h-svh w-full" : "h-svh min-h-[600px] w-full bg-[#faf4ea] p-2.5 sm:p-3.5"}>
+    <div className={bare ? "h-svh w-full" : "relative h-svh min-h-[600px] w-full bg-[#faf4ea] p-2.5 sm:p-3.5"}>
       <section
         ref={sectionRef}
         className={
@@ -235,36 +296,50 @@ export function Hero() {
         {!fallback && (
           <canvas
             ref={canvasRef}
-            className="hero-canvas cursor-grab touch-none select-none active:cursor-grabbing"
+            className={`hero-canvas touch-none select-none ${
+              pillHovered ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
+            }`}
             aria-label="Interactive 3D 11PM.Cha bottle — drag to rotate, double-click to reset"
             onPointerDown={onCanvasPointerDown}
             onPointerMove={onCanvasPointerMove}
             onPointerUp={onCanvasPointerEnd}
             onPointerCancel={onCanvasPointerEnd}
+            onPointerLeave={onCanvasPointerLeave}
             onDoubleClick={onCanvasDoubleClick}
           />
         )}
         {fallback && (
           <div className="hero-still" aria-hidden="true">
-            <div className="hero-still-headline">{HEADLINE}</div>
+            <div className="hero-still-headline">{activeProduct.headline}</div>
           </div>
         )}
 
-        <h1 className="sr-only">{HEADLINE}</h1>
+        <h1 className="sr-only">{activeProduct.headline}</h1>
 
         {!bare && (
           <>
-            <HeroTopBar ready={status !== "loading"} />
-
-            {/* Đoạn giới thiệu ngắn lơ lửng bên trái, xuất hiện mượt đồng bộ cùng cảnh 3D */}
-            <motion.p
-              initial={{ opacity: 0, y: 16 }}
-              animate={status === "loading" ? { opacity: 0, y: 16 } : { opacity: 1, y: 0 }}
-              transition={{ duration: 0.85, delay: 0.35 }}
-              className="pointer-events-none absolute top-[43%] left-10 z-10 hidden max-w-[260px] text-xs leading-relaxed text-[#fff4e1]/85 drop-shadow-sm lg:block"
-            >
-              {TAGLINE} Steeped slow with roasted oolong, fresh milk, and golden cane sugar.
-            </motion.p>
+            {/* Nút truy cập bàn phím và trình đọc màn hình đồng bộ với thanh chọn hương vị vẽ trong WebGL canvas */}
+            <div className="sr-only" role="tablist" aria-label="Choose hero flavor">
+              <button type="button" onClick={handlePrevProduct}>
+                Previous flavor
+              </button>
+              {HERO_PRODUCTS.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={idx === productIndex}
+                  onClick={() =>
+                    selectProduct(idx, idx > productIndex ? 1 : idx < productIndex ? -1 : 0)
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
+              <button type="button" onClick={handleNextProduct}>
+                Next flavor
+              </button>
+            </div>
 
             <HeroBottomCards ready={status !== "loading"} />
           </>
@@ -278,6 +353,7 @@ export function Hero() {
           
         </div>
       </section>
+      {!bare && <HeroTopBar ready={status !== "loading"} />}
     </div>
   );
 }

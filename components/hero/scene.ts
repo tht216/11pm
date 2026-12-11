@@ -3,7 +3,6 @@ import {
   BufferAttribute,
   BufferGeometry,
   Color,
-  DepthTexture,
   DirectionalLight,
   Group,
   HalfFloatType,
@@ -11,7 +10,6 @@ import {
   LinearFilter,
   Matrix4,
   Mesh,
-  MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   NoToneMapping,
@@ -27,6 +25,7 @@ import {
   Texture,
   Vector2,
   Vector3,
+  Vector4,
   WebGLRenderer,
   WebGLRenderTarget,
   BackSide,
@@ -34,15 +33,15 @@ import {
   Data3DTexture,
   CanvasTexture,
   Object3D,
-  NearestFilter,
   SRGBColorSpace,
-  UnsignedIntType,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { buildNoiseTexture } from "./noise";
 import { buildLabelTextures } from "./label-texture";
 import { buildHeadlineTexture, headlineLayout } from "./headline-texture";
 import { BACKGROUND_FRAG, CLOUD_FRAG, COMPOSITE_FRAG, ENV_FRAG, ENV_VERT, FULLSCREEN_VERT } from "./shaders";
+import type { HeroLiquidStyle, HeroProduct } from "./hero-products";
+import { FlavorPillOverlay, PILL_H, PILL_W, type PillHit } from "./flavor-pill-texture";
 
 export interface HeroSceneOptions {
   canvas: HTMLCanvasElement;
@@ -51,6 +50,9 @@ export interface HeroSceneOptions {
   labelFont: string;
   headlineFont: string;
   headline: string;
+  initialLiquid?: HeroLiquidStyle;
+  products?: HeroProduct[];
+  showFlavorPill?: boolean;
   reducedMotion: boolean;
   onProgress?: (p: number) => void;
   /** Inspection camera (top, bottom, back, side, close, cap); undefined for the hero framing. */
@@ -86,17 +88,15 @@ interface Quality {
 }
 
 const QUALITY: Record<"ultra" | "high" | "medium" | "low", Quality> = {
-  ultra: { cloudScale: 0.44, cloudSteps: 36, maxDpr: 1.5 },
-  high: { cloudScale: 0.38, cloudSteps: 32, maxDpr: 1.25 },
-  medium: { cloudScale: 0.32, cloudSteps: 28, maxDpr: 1.0 },
-  low: { cloudScale: 0.24, cloudSteps: 22, maxDpr: 1.0 },
+  ultra: { cloudScale: 0.36, cloudSteps: 28, maxDpr: 1.25 },
+  high: { cloudScale: 0.32, cloudSteps: 24, maxDpr: 1.15 },
+  medium: { cloudScale: 0.28, cloudSteps: 20, maxDpr: 1.0 },
+  low: { cloudScale: 0.22, cloudSteps: 16, maxDpr: 1.0 },
 };
 const QUALITY_ORDER: (keyof typeof QUALITY)[] = ["low", "medium", "high", "ultra"];
-// clouds drift slowly, so the background volume is refreshed at half the frame rate
-// Giới hạn chiều rộng buffer mây nhỏ gọn để mỗi khung hình chạy dưới 8ms không bị giật
-const CLOUD_MAX_WIDTH = 560;
-// Cập nhật mây mỗi 2 khung hình với chi phí thấp để giữ nhịp khung hình đều mượt
-const CLOUD_FRAME_INTERVAL = 2;
+// Giới hạn buffer mây gọn nhẹ và chỉ cập nhật mỗi 3 khung hình vì mây trôi rất chậm
+const CLOUD_MAX_WIDTH = 420;
+const CLOUD_FRAME_INTERVAL = 3;
 
 const LOOP_SECONDS = 20; // bottle float loop; every term is a harmonic of this period
 const CAMERA_LOOP_SECONDS = 28;
@@ -128,20 +128,37 @@ export class HeroScene {
   private perfLog = false;
 
   private sceneRT!: WebGLRenderTarget;
-  private depthRT!: WebGLRenderTarget;
   private cloudRT!: WebGLRenderTarget;
-  private frontRT!: WebGLRenderTarget;
 
   private orthoCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private cloudScene = new Scene();
-  private frontScene = new Scene();
   private compositeScene = new Scene();
   private cloudMat!: ShaderMaterial;
-  private frontMat!: ShaderMaterial;
   private backgroundMat!: ShaderMaterial;
   private compositeMat!: ShaderMaterial;
-  private depthMat = new MeshBasicMaterial();
-  private liquidUniforms = { uSunDirView: { value: new Vector3() }, uGlow: { value: new Color(0.95, 0.42, 0.16) } };
+  private liquidUniforms = {
+    uSunDirView: { value: new Vector3() },
+    uGlow: { value: new Color(0.95, 0.42, 0.16) },
+    uFill: { value: 1 },
+    uFillMinY: { value: 0 },
+    uFillMaxY: { value: 0.16 },
+    uSlosh: { value: 0 },
+    uLiqTime: { value: 0 },
+  };
+  // Trạng thái đích của chất lỏng để nội suy mượt khi đổi hương vị trên carousel
+  private liquidMat: MeshPhysicalMaterial | null = null;
+  private pendingLiquidSwap = false;
+  private liquidColorTarget = new Color(0x5c341f);
+  private liquidSheenTarget = new Color(0xc88652);
+  private liquidGlowTarget = new Color(0xb84e1c);
+  private liquidRoughnessTarget = 0.42;
+  private liquidOpacityTarget = 1;
+  private headlineReqId = 0;
+  // Giữ texture tiêu đề cũ để crossfade + trượt mượt sang tiêu đề mới trong shader
+  private prevHeadlineTex: CanvasTexture | null = null;
+  private headlineMix = 1;
+  private flavorPill: FlavorPillOverlay | null = null;
+  private lastAnimDt = 1 / 60;
 
   private noise!: Data3DTexture;
   private headlineTex: CanvasTexture | null = null;
@@ -161,6 +178,12 @@ export class HeroScene {
   private dragQuatX = new Quaternion();
   private dragQuatY = new Quaternion();
   private spinVel = new Vector2();
+  // Góc xoay tròn đúng 360° (2π) mỗi khi chuyển hương vị để nhãn chai luôn quay về chính diện
+  private spin360Angle = 0;
+  private spin360From = 0;
+  private spin360Target = 0;
+  private spin360Progress = 1;
+  private spin360Quat = new Quaternion();
   private dragging = false;
   private raf = 0;
   private running = false;
@@ -272,12 +295,8 @@ export class HeroScene {
       color: 0xffffff,
       roughness: 0.045,
       metalness: 0,
-      transmission: 1,
-      thickness: 0.006,
       ior: 1.5,
-      attenuationColor: new Color(0xf9efe2),
-      attenuationDistance: 0.09,
-      // Dùng kính trong suốt + clearcoat thay cho transmission để bỏ hẳn 1 pass render toàn cảnh mỗi khung hình
+      // Bỏ hoàn toàn transmission để Three.js không chạy thêm 1 pass render toàn cảnh ẩn mỗi khung hình
       transparent: true,
       opacity: 0.22,
       specularIntensity: 1,
@@ -286,29 +305,59 @@ export class HeroScene {
       envMapIntensity: 1.4,
       depthWrite: false,
     });
+    const initLiq = this.opts.initialLiquid;
+    this.liquidColorTarget.set(initLiq?.color ?? "#bc9a78");
+    this.liquidSheenTarget.set(initLiq?.sheenColor ?? "#ffcf9a");
+    this.liquidGlowTarget.set(initLiq?.glow ?? "#f26b29");
+    this.liquidRoughnessTarget = initLiq?.roughness ?? 0.45;
+    this.liquidOpacityTarget = initLiq?.opacity ?? 1;
+    this.liquidUniforms.uGlow.value.copy(this.liquidGlowTarget);
+
     const liquid = new MeshPhysicalMaterial({
-      color: new Color(0xbc9a78),
-      roughness: 0.45,
+      color: this.liquidColorTarget.clone(),
+      roughness: this.liquidRoughnessTarget,
       metalness: 0,
+      transparent: true,
+      opacity: this.liquidOpacityTarget,
+      side: DoubleSide,
       clearcoat: 0.3,
       clearcoatRoughness: 0.3,
       sheen: 0.15,
-      sheenColor: new Color(0xffcf9a),
+      sheenColor: this.liquidSheenTarget.clone(),
       sheenRoughness: 0.75,
       envMapIntensity: 0.45,
     });
+    this.liquidMat = liquid;
     liquid.onBeforeCompile = (shader) => {
       shader.uniforms.uSunDirView = this.liquidUniforms.uSunDirView;
       shader.uniforms.uGlow = this.liquidUniforms.uGlow;
+      shader.uniforms.uFill = this.liquidUniforms.uFill;
+      shader.uniforms.uFillMinY = this.liquidUniforms.uFillMinY;
+      shader.uniforms.uFillMaxY = this.liquidUniforms.uFillMaxY;
+      shader.uniforms.uSlosh = this.liquidUniforms.uSlosh;
+      shader.uniforms.uLiqTime = this.liquidUniforms.uLiqTime;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vLiqPos;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvLiqPos = position;");
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          "#include <common>\nuniform vec3 uSunDirView;\nuniform vec3 uGlow;",
+          "#include <common>\nvarying vec3 vLiqPos;\nuniform vec3 uSunDirView;\nuniform vec3 uGlow;\nuniform float uFill;\nuniform float uFillMinY;\nuniform float uFillMaxY;\nuniform float uSlosh;\nuniform float uLiqTime;",
         )
         .replace(
           "#include <opaque_fragment>",
           /* glsl */ `
           {
+            // Cắt mặt thoáng chất lỏng theo mực uFill kèm gợn sóng nhẹ khi rút cạn và rót đầy lại
+            if (uFill < 0.999) {
+              float h = (vLiqPos.y - uFillMinY) / max(0.0001, uFillMaxY - uFillMinY);
+              float wave = (sin(vLiqPos.x * 58.0 + uLiqTime * 9.0) + cos(vLiqPos.z * 58.0 - uLiqTime * 7.5)) * 0.022 * uSlosh;
+              float level = uFill + wave;
+              if (h > level) discard;
+              // Viền sáng mảnh dọc mặt thoáng chất lỏng khi đang rót
+              float meniscus = smoothstep(level - 0.04, level, h) * uSlosh;
+              outgoingLight += vec3(0.35, 0.24, 0.14) * meniscus;
+            }
             // fake subsurface warmth: light from the rising sun bleeding through the milk tea
             vec3 V = normalize(vViewPosition);
             vec3 L = normalize(uSunDirView);
@@ -344,6 +393,14 @@ export class HeroScene {
         m.layers.enable(1); // layer 1 = depth prepass
         m.frustumCulled = false;
         if (m.name === "Glass") m.renderOrder = 10;
+        if (m.name === "Liquid") {
+          m.geometry.computeBoundingBox();
+          const bb = m.geometry.boundingBox;
+          if (bb) {
+            this.liquidUniforms.uFillMinY.value = bb.min.y;
+            this.liquidUniforms.uFillMaxY.value = bb.max.y;
+          }
+        }
       }
     });
     model.position.y = -BOTTLE_CENTER_Y;
@@ -373,20 +430,9 @@ export class HeroScene {
       uSteps: { value: this.quality.cloudSteps },
     });
     this.cloudMat = new ShaderMaterial({ vertexShader: FULLSCREEN_VERT, fragmentShader: CLOUD_FRAG, uniforms: cloudUniforms(), depthTest: false, depthWrite: false });
-    this.frontMat = new ShaderMaterial({
-      vertexShader: FULLSCREEN_VERT,
-      fragmentShader: CLOUD_FRAG,
-      uniforms: cloudUniforms(),
-      defines: { FRONT_ONLY: "" },
-      depthTest: false,
-      depthWrite: false,
-    });
     const cloudMesh = new Mesh(tri, this.cloudMat);
     cloudMesh.frustumCulled = false;
     this.cloudScene.add(cloudMesh);
-    const frontMesh = new Mesh(tri, this.frontMat);
-    frontMesh.frustumCulled = false;
-    this.frontScene.add(frontMesh);
 
     this.backgroundMat = new ShaderMaterial({
       vertexShader: FULLSCREEN_VERT,
@@ -396,6 +442,9 @@ export class HeroScene {
         uClouds: { value: null as Texture | null },
         uCloudTexel: { value: new Vector2(1 / 512, 1 / 512) },
         uHeadline: { value: null as Texture | null },
+        uHeadlinePrev: { value: null as Texture | null },
+        uHeadlineMix: { value: 1 },
+        uHeadlineDir: { value: 0 },
         uBandStart: { value: 0.6 },
         uBaseline: { value: 0.2 },
         uReveal: { value: this.opts.reducedMotion ? 1 : 0 },
@@ -416,16 +465,23 @@ export class HeroScene {
       fragmentShader: COMPOSITE_FRAG,
       uniforms: {
         uScene: { value: null as Texture | null },
-        uFront: { value: null as Texture | null },
         uClouds: { value: null as Texture | null },
-        uFrontTexel: { value: new Vector2(1 / 1024, 1 / 1024) },
         uExposure: { value: 1.0 },
         uTime: { value: 0 },
         uDebug: { value: this.opts.debugMode ?? 0 },
+        uPillTex: { value: null as Texture | null },
+        uPillRect: { value: new Vector4(0.5, 0.16, 0.2, 0.05) },
+        uViewport: { value: new Vector2(1, 1) },
+        uPillAlpha: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
     });
+    if (this.opts.showFlavorPill && this.opts.products?.length) {
+      this.flavorPill = new FlavorPillOverlay(this.opts.products, this.opts.labelFont, this.dpr);
+      this.compositeMat.uniforms.uPillTex.value = this.flavorPill.texture;
+      this.compositeMat.uniforms.uPillAlpha.value = 1;
+    }
     const comp = new Mesh(tri, this.compositeMat);
     comp.frustumCulled = false;
     this.compositeScene.add(comp);
@@ -454,31 +510,34 @@ export class HeroScene {
     const ch = Math.max(2, Math.round(ph * cloudScale));
 
     this.sceneRT?.dispose();
-    this.depthRT?.dispose();
     this.cloudRT?.dispose();
-    this.frontRT?.dispose();
 
-    this.sceneRT = new WebGLRenderTarget(pw, ph, { type: HalfFloatType, format: RGBAFormat, samples: 2, depthBuffer: true, minFilter: LinearFilter, magFilter: LinearFilter });
-    const depthTexture = new DepthTexture(pw, ph, UnsignedIntType);
-    depthTexture.minFilter = NearestFilter;
-    depthTexture.magFilter = NearestFilter;
-    this.depthRT = new WebGLRenderTarget(pw, ph, { depthTexture, depthBuffer: true, minFilter: NearestFilter, magFilter: NearestFilter });
-    // Bỏ MSAA HalfFloat resolve (rất nặng trên GPU tích hợp) và bỏ cấp phát depthRT/frontRT không còn dùng
+    // Chỉ giữ đúng 2 render target cần thiết (sceneRT + cloudRT), bỏ depthRT/frontRT và MSAA thừa
     this.sceneRT = new WebGLRenderTarget(pw, ph, { type: HalfFloatType, format: RGBAFormat, depthBuffer: true, minFilter: LinearFilter, magFilter: LinearFilter });
     this.cloudRT = new WebGLRenderTarget(cw, ch, { type: HalfFloatType, format: RGBAFormat, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter });
-    this.frontRT = new WebGLRenderTarget(pw, ph, { type: HalfFloatType, format: RGBAFormat, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter });
 
-    this.cloudMat.uniforms.uDepth.value = depthTexture;
-    this.frontMat.uniforms.uDepth.value = depthTexture;
     const steps = this.opts.debugSteps ?? this.quality.cloudSteps;
     this.cloudMat.uniforms.uSteps.value = steps;
-    this.frontMat.uniforms.uSteps.value = steps;
     this.backgroundMat.uniforms.uClouds.value = this.cloudRT.texture;
     this.backgroundMat.uniforms.uCloudTexel.value.set(1 / cw, 1 / ch);
-    this.compositeMat.uniforms.uFrontTexel.value.set(1 / pw, 1 / ph);
     this.compositeMat.uniforms.uScene.value = this.sceneRT.texture;
-    this.compositeMat.uniforms.uFront.value = this.frontRT.texture;
     this.compositeMat.uniforms.uClouds.value = this.cloudRT.texture;
+    this.compositeMat.uniforms.uViewport.value.set(w, h);
+    const { left, top } = this.pillOrigin(w, h);
+    this.compositeMat.uniforms.uPillRect.value.set(
+      (left + PILL_W * 0.5) / w,
+      1 - (top + PILL_H * 0.5) / h,
+      PILL_W / w,
+      PILL_H / h,
+    );
+    this.flavorPill?.setDpr(this.dpr);
+  }
+
+  // Đặt cung chọn sản phẩm lùi rộng sang trái, tạo khoảng thở lớn quanh chai 3D ở giữa
+  private pillOrigin(w: number, h: number) {
+    const left = w < 768 ? 8 : Math.max(20, Math.min(w * 0.1, w * 0.5 - 420));
+    const top = Math.max(76, (h - PILL_H) * 0.48);
+    return { left, top };
   }
 
   /** Cinematic low three-quarter framing; portrait pushes the bottle up to leave room for copy below. */
@@ -493,7 +552,6 @@ export class HeroScene {
     const camCloud = this.baseCamPos.clone().multiplyScalar(CLOUD_SCALE).applyMatrix3(this.cloudRot);
     const origin = new Vector3(0, 1.2, 0).sub(camCloud);
     this.cloudMat.uniforms.uCloudOrigin.value.copy(origin);
-    this.frontMat.uniforms.uCloudOrigin.value.copy(origin);
   }
 
   private placeCamera() {
@@ -513,16 +571,36 @@ export class HeroScene {
     }
   }
 
-  private async rebuildHeadline() {
+  private async rebuildHeadline(smooth = false, direction: -1 | 0 | 1 = 0) {
+    const reqId = ++this.headlineReqId;
     const layout = headlineLayout(this.width, this.height);
     const { texture, baseline } = await buildHeadlineTexture(this.opts.headline, this.opts.headlineFont, layout, this.dpr);
-    if (this.disposed) {
+    // Bỏ qua kết quả cũ nếu người dùng đã chuyển sang sản phẩm khác trong lúc vẽ canvas
+    if (this.disposed || reqId !== this.headlineReqId) {
       texture.dispose();
       return;
     }
+    if (smooth && this.running && !this.opts.reducedMotion && this.headlineTex) {
+      this.prevHeadlineTex?.dispose();
+      this.prevHeadlineTex = this.headlineTex;
+      this.headlineTex = texture;
+      this.headlineMix = 0;
+      this.backgroundMat.uniforms.uHeadlinePrev.value = this.prevHeadlineTex;
+      this.backgroundMat.uniforms.uHeadline.value = this.headlineTex;
+      this.backgroundMat.uniforms.uHeadlineMix.value = 0;
+      this.backgroundMat.uniforms.uHeadlineDir.value = direction;
+      this.backgroundMat.uniforms.uBandStart.value = 1 - layout.bandFraction;
+      this.backgroundMat.uniforms.uBaseline.value = baseline;
+      return;
+    }
+    this.prevHeadlineTex?.dispose();
+    this.prevHeadlineTex = null;
+    this.headlineMix = 1;
     this.headlineTex?.dispose();
     this.headlineTex = texture;
     this.backgroundMat.uniforms.uHeadline.value = texture;
+    this.backgroundMat.uniforms.uHeadlinePrev.value = texture;
+    this.backgroundMat.uniforms.uHeadlineMix.value = 1;
     this.backgroundMat.uniforms.uBandStart.value = 1 - layout.bandFraction;
     this.backgroundMat.uniforms.uBaseline.value = baseline;
   }
@@ -571,6 +649,77 @@ export class HeroScene {
     }
   }
 
+  // Quy đổi tọa độ con trỏ trình duyệt sang tọa độ nội bộ của cung chọn hương vị trên hero-canvas
+  private hitTestPillAt(clientX: number, clientY: number): PillHit {
+    if (!this.flavorPill || this.disposed) return null;
+    const rect = this.opts.canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const { left, top } = this.pillOrigin(rect.width, rect.height);
+    return this.flavorPill.hitTest(x - left, y - top);
+  }
+
+  setPillHover(clientX: number, clientY: number): boolean {
+    if (!this.flavorPill) return false;
+    const hit = this.hitTestPillAt(clientX, clientY);
+    const over = this.flavorPill.setHover(hit);
+    // Chỉ vẽ lại khi ở chế độ reducedMotion tĩnh; không phá trạng thái tạm dừng WebGL khi cuộn hoặc rê chuột lên dock
+    if (!this.running && this.opts.reducedMotion && !this.disposed) {
+      this.flavorPill.update(1 / 60, true);
+      this.renderFrame(this.frozenTime());
+    }
+    return over;
+  }
+
+  clearPillHover() {
+    if (!this.flavorPill) return;
+    this.flavorPill.setHover(null);
+    if (!this.running && this.opts.reducedMotion && !this.disposed) {
+      this.flavorPill.update(1 / 60, true);
+      this.renderFrame(this.frozenTime());
+    }
+  }
+
+  clickPill(clientX: number, clientY: number): PillHit {
+    return this.hitTestPillAt(clientX, clientY);
+  }
+
+  // Đổi màu chất lỏng và tiêu đề nền theo sản phẩm mới, kèm cú xoay nhẹ tạo cảm giác carousel 3D
+  setProduct(index: number, headline: string, liquid: HeroLiquidStyle, direction: -1 | 0 | 1 = 0) {
+    if (this.disposed) return;
+    this.opts.headline = headline;
+    this.flavorPill?.setActiveIndex(index, !this.running || this.opts.reducedMotion);
+    this.liquidColorTarget.set(liquid.color);
+    this.liquidSheenTarget.set(liquid.sheenColor);
+    this.liquidGlowTarget.set(liquid.glow);
+    this.liquidRoughnessTarget = liquid.roughness;
+    this.liquidOpacityTarget = liquid.opacity;
+
+    if (direction !== 0 && !this.opts.reducedMotion) {
+      this.spin360From = this.spin360Angle;
+      this.spin360Target += direction * Math.PI * 2;
+      this.spin360Progress = 0;
+      // Chờ nước cũ rút cạn ở giữa vòng xoay rồi mới đổi sang màu hương vị mới
+      this.pendingLiquidSwap = true;
+    } else {
+      this.pendingLiquidSwap = false;
+      this.liquidUniforms.uFill.value = 1;
+      this.liquidUniforms.uSlosh.value = 0;
+    }
+
+    if (!this.running && this.liquidMat) {
+      this.liquidMat.color.copy(this.liquidColorTarget);
+      this.liquidMat.sheenColor.copy(this.liquidSheenTarget);
+      this.liquidUniforms.uGlow.value.copy(this.liquidGlowTarget);
+      this.liquidMat.roughness = this.liquidRoughnessTarget;
+      this.liquidMat.opacity = this.liquidOpacityTarget;
+    }
+
+    void this.rebuildHeadline(true, direction).then(() => {
+      if (!this.running && !this.disposed) this.renderFrame(this.frozenTime());
+    });
+  }
+
   private applyDragDelta(ry: number, rx: number) {
     // Nhân trước (premultiply) theo trục màn hình để kéo trái/phải/lên/xuống luôn đúng hướng nhìn
     this.dragQuatY.setFromAxisAngle(AXIS_Y, ry);
@@ -579,7 +728,8 @@ export class HeroScene {
   }
 
   private frozenTime() {
-    return this.opts.debugTime ?? 4.2;
+    // Giữ đúng mốc thời gian đang tạm dừng thay vì nhảy giật về 4.2s
+    return this.opts.debugTime ?? (this.elapsed > 0 ? this.elapsed : 4.2);
   }
 
   // ------------------------------------------------------------------ animation
@@ -595,6 +745,7 @@ export class HeroScene {
       this.raf = requestAnimationFrame(loop);
       const dt = now - this.lastFrame;
       this.lastFrame = now;
+      this.lastAnimDt = dt / 1000;
       this.trackPerformance(dt);
       this.elapsed = (now - this.startTime) / 1000;
       this.renderFrame(this.elapsed);
@@ -643,6 +794,27 @@ export class HeroScene {
   private animate(t: number) {
     const w = (2 * Math.PI) / LOOP_SECONDS;
     const motion = this.opts.reducedMotion ? 0 : 1;
+    this.liquidUniforms.uLiqTime.value = t;
+    // Nội suy mượt màu sắc, độ trong và ánh phát sáng của chất lỏng mỗi khung hình
+    if (this.liquidMat && !this.pendingLiquidSwap) {
+      const k = this.opts.reducedMotion ? 1 : 0.12;
+      this.liquidMat.color.lerp(this.liquidColorTarget, k);
+      this.liquidMat.sheenColor.lerp(this.liquidSheenTarget, k);
+      this.liquidUniforms.uGlow.value.lerp(this.liquidGlowTarget, k);
+      this.liquidMat.roughness += (this.liquidRoughnessTarget - this.liquidMat.roughness) * k;
+      this.liquidMat.opacity += (this.liquidOpacityTarget - this.liquidMat.opacity) * k;
+    }
+    // Cập nhật tiến độ crossfade tiêu đề độc lập tần số quét (0.58 giây)
+    if (this.headlineMix < 1) {
+      this.headlineMix = Math.min(1, this.headlineMix + Math.min(0.05, this.lastAnimDt) / 0.58);
+      this.backgroundMat.uniforms.uHeadlineMix.value = this.headlineMix;
+      if (this.headlineMix >= 1 && this.prevHeadlineTex) {
+        this.prevHeadlineTex.dispose();
+        this.prevHeadlineTex = null;
+        this.backgroundMat.uniforms.uHeadlinePrev.value = this.headlineTex;
+      }
+    }
+    this.flavorPill?.update(this.lastAnimDt, this.opts.reducedMotion);
     // weightless float: every term is a harmonic of the loop, so the loop closes seamlessly
     const b = this.bottle;
     b.position.y = BOTTLE_WORLD_Y + motion * (0.0048 * Math.sin(w * 2 * t) + 0.0026 * Math.sin(w * 3 * t + 1.1));
@@ -653,13 +825,52 @@ export class HeroScene {
       this.spinVel.multiplyScalar(0.92);
     }
     this.userQuat.slerp(this.userQuatTarget, 0.18);
+    // Nội suy ease-in-out cubic (0.95s) cho vòng xoay 360° khởi đầu êm và dừng mềm
+    if (this.spin360Progress < 1) {
+      this.spin360Progress = this.opts.reducedMotion
+        ? 1
+        : Math.min(1, this.spin360Progress + Math.min(0.05, this.lastAnimDt) / 0.95);
+      const p = this.spin360Progress;
+      const ease = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+      this.spin360Angle = this.spin360From + (this.spin360Target - this.spin360From) * ease;
+
+      // Nửa đầu vòng xoay: rút cạn nước cũ; giữa vòng: đổi màu mới; nửa sau: rót đầy nước mới
+      if (p < 0.44) {
+        const u = p / 0.44;
+        const drainEase = u * u * (3 - 2 * u);
+        this.liquidUniforms.uFill.value = 1 - drainEase;
+        this.liquidUniforms.uSlosh.value = Math.sin(u * Math.PI);
+      } else {
+        if (this.pendingLiquidSwap && this.liquidMat) {
+          this.liquidMat.color.copy(this.liquidColorTarget);
+          this.liquidMat.sheenColor.copy(this.liquidSheenTarget);
+          this.liquidUniforms.uGlow.value.copy(this.liquidGlowTarget);
+          this.liquidMat.roughness = this.liquidRoughnessTarget;
+          this.liquidMat.opacity = this.liquidOpacityTarget;
+          this.pendingLiquidSwap = false;
+        }
+        if (p < 0.48) {
+          this.liquidUniforms.uFill.value = 0;
+          this.liquidUniforms.uSlosh.value = 0;
+        } else {
+          const u = (p - 0.48) / 0.52;
+          const fillEase = 1 - Math.pow(1 - u, 3);
+          this.liquidUniforms.uFill.value = fillEase;
+          this.liquidUniforms.uSlosh.value = Math.sin(u * Math.PI);
+        }
+      }
+    } else if (this.liquidUniforms.uFill.value < 1) {
+      this.liquidUniforms.uFill.value = 1;
+      this.liquidUniforms.uSlosh.value = 0;
+    }
+    this.spin360Quat.setFromAxisAngle(AXIS_Y, this.spin360Angle);
     this.floatEuler.set(
       motion * (0.045 * Math.sin(w * t + 0.4) + 0.018 * Math.sin(w * 3 * t + 2.2)),
       0.18 + motion * (0.26 * Math.sin(w * t) + 0.07 * Math.sin(w * 2 * t + 0.7)),
       motion * (0.055 * Math.sin(w * 2 * t + 2.0) + 0.012 * Math.sin(w * 5 * t)),
     );
     this.floatQuat.setFromEuler(this.floatEuler);
-    b.quaternion.copy(this.userQuat).multiply(this.floatQuat);
+    b.quaternion.copy(this.userQuat).multiply(this.spin360Quat).multiply(this.floatQuat);
 
     // camera glides alongside, independent from the bottle, plus cursor parallax
     const wc = (2 * Math.PI) / CAMERA_LOOP_SECONDS;
@@ -702,34 +913,20 @@ export class HeroScene {
     this.backgroundMat.uniforms.uReveal.value = reveal;
     this.backgroundMat.uniforms.uTime.value = t;
     this.cloudMat.uniforms.uTime.value = t;
-    this.frontMat.uniforms.uTime.value = t;
     this.compositeMat.uniforms.uTime.value = t;
 
-    // 1. bottle depth (layer 1 only)
-    this.camera.layers.set(1);
-    this.scene.overrideMaterial = this.depthMat;
-    r.setRenderTarget(this.depthRT);
-    r.clear();
-    r.render(this.scene, this.camera);
-    this.scene.overrideMaterial = null;
-    this.camera.layers.set(0);
-
-    // 2. background clouds at reduced resolution, refreshed every other frame (always when still)
+    // 1. Mây nền độ phân giải thấp, chỉ cập nhật mỗi 3 khung hình
     if (!this.running || this.frameIndex % CLOUD_FRAME_INTERVAL === 0) {
       r.setRenderTarget(this.cloudRT);
       r.render(this.cloudScene, this.orthoCam);
     }
     this.frameIndex++;
 
-    // 3. mist in front of the bottle, full resolution, bottle pixels only
-    r.setRenderTarget(this.frontRT);
-    r.render(this.frontScene, this.orthoCam);
-
-    // 4. main scene (sky + clouds + headline plane, bottle with transmission) in HDR
+    // 2. Cảnh chính HDR (trời + mây + tiêu đề + chai 3D)
     r.setRenderTarget(this.sceneRT);
     r.render(this.scene, this.camera);
 
-    // 5. composite + tone map to the canvas
+    // 3. Composite + tone map + thanh chọn hương vị Liquid Glass ra màn hình
     r.setRenderTarget(null);
     r.render(this.compositeScene, this.orthoCam);
   }
@@ -739,10 +936,10 @@ export class HeroScene {
     this.stop();
     window.clearTimeout(this.resizeTimer);
     this.sceneRT?.dispose();
-    this.depthRT?.dispose();
     this.cloudRT?.dispose();
-    this.frontRT?.dispose();
     this.headlineTex?.dispose();
+    this.prevHeadlineTex?.dispose();
+    this.flavorPill?.dispose();
     this.labelTex?.map.dispose();
     this.labelTex?.bump.dispose();
     this.noise?.dispose();
@@ -756,7 +953,6 @@ export class HeroScene {
       }
     });
     this.cloudMat?.dispose();
-    this.frontMat?.dispose();
     this.compositeMat?.dispose();
     this.renderer.dispose();
   }
